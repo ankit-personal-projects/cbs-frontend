@@ -26,10 +26,12 @@ import CloseRoundedIcon from "@mui/icons-material/CloseRounded";
 import Brand from "../components/Brand";
 import { logout, selectAuth } from "../features/auth/authSlice";
 import { adminNavigation, customerNavigation } from "./navigation";
+import { navigationByRole } from "./navigation";
+import { ROLE_CONFIG } from "../constants/roles";
 
 const DRAWER_WIDTH = 252;
 
-function Sidebar({ items, prefix, mobile, onClose, onLogout }) {
+function Sidebar({ items, prefix, portalLabel, mobile, onClose, onLogout }) {
   return (
     <Stack sx={{ height: "100%", bgcolor: "#10243a", color: "#fff", p: 2 }}>
       <Stack
@@ -38,10 +40,7 @@ function Sidebar({ items, prefix, mobile, onClose, onLogout }) {
         justifyContent="space-between"
         sx={{ p: 1, mb: 3 }}
       >
-        <Brand
-          light
-          subtitle={prefix === "admin" ? "ADMIN PORTAL" : "CUSTOMER PORTAL"}
-        />
+        <Brand light subtitle={`${portalLabel.toUpperCase()} PORTAL`} />
         {mobile && (
           <IconButton
             onClick={onClose}
@@ -112,8 +111,9 @@ export default function PortalLayout() {
   const dispatch = useDispatch();
   const navigate = useNavigate();
   const location = useLocation();
-  const prefix = user.role === "ADMIN" ? "admin" : "customer";
-  const items = user.role === "ADMIN" ? adminNavigation : customerNavigation;
+  const { prefix, label } = ROLE_CONFIG[user.role];
+
+  const items = navigationByRole[user.role];
   const page =
     items.find(({ path }) => location.pathname === `/${prefix}/${path}`)
       ?.title ?? "Banking Portal";
@@ -125,6 +125,7 @@ export default function PortalLayout() {
     <Sidebar
       items={items}
       prefix={prefix}
+      portalLabel={label}
       mobile={mobile}
       onClose={() => setMobileOpen(false)}
       onLogout={handleLogout}
@@ -194,20 +195,30 @@ export default function PortalLayout() {
               <Typography
                 variant="body2"
                 color="text.secondary"
-                sx={{ display: { xs: "none", sm: "block" } }}
+                sx={{
+                  display: {
+                    xs: "none",
+                    sm: "block",
+                  },
+                }}
               >
-                {prefix === "admin" ? "Admin" : "Customer"} portal
+                {label} Portal
               </Typography>
               <Typography fontWeight={700} noWrap>
                 {page}
               </Typography>
             </Box>
             <Chip
-              label={user.role === "ADMIN" ? "Admin" : "Customer"}
+              label={label}
               size="small"
               color="primary"
               variant="outlined"
-              sx={{ display: { xs: "none", sm: "flex" } }}
+              sx={{
+                display: {
+                  xs: "none",
+                  sm: "flex",
+                },
+              }}
             />
             <Stack direction="row" alignItems="center" gap={1}>
               <Avatar
