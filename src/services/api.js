@@ -1,43 +1,142 @@
-import axios from 'axios'
-import { getToken } from '../utils/session'
+import axios from "axios";
 
-const configuredUrl = import.meta.env.VITE_API_BASE_URL?.trim()
-const baseURL = (configuredUrl || (import.meta.env.DEV ? 'http://localhost:5000/api' : '')).replace(/\/+$/, '')
+import authClient from "./authClient";
+
+import {
+  getAccessToken,
+  setAccessToken,
+  clearAccessToken,
+} from "../utils/tokenManager";
 
 const api = axios.create({
-  baseURL,
-  timeout: 15000,
-  headers: { 'Content-Type': 'application/json' }
-})
+  baseURL: import.meta.env.VITE_API_BASE_URL,
 
-let onUnauthorized = () => {}
-export function setUnauthorizedHandler(handler) {
-  onUnauthorized = handler
-}
+  timeout: 90000,
 
-api.interceptors.request.use((config) => {
-  if (!baseURL) {
-    throw new Error('VITE_API_BASE_URL is missing. Set the backend API URL and rebuild the frontend.')
+  withCredentials: true,
+
+  headers: {
+    "Content-Type": "application/json",
+  },
+});
+
+let refreshPromise = null;
+
+let onSessionExpired = () => {};
+let onSessionRefreshed = () => {};
+
+export const configureAuthCallbacks = ({ onExpired, onRefreshed }) => {
+  onSessionExpired = onExpired;
+  onSessionRefreshed = onRefreshed;
+};
+
+// Coordinate refresh requests between browser tabs.
+const withRefreshLock = async (callback) => {
+  if (navigator.locks?.request) {
+    return navigator.locks.request("mini-cbs-auth-session", callback);
   }
-  const token = getToken()
-  if (token && config.url !== '/auth/login') {
-    config.headers.set('Authorization', `Bearer ${token}`)
+
+  return callback();
+};
+
+export const refreshSession = () => {
+  if (!refreshPromise) {
+    refreshPromise = withRefreshLock(async () => {
+      const response = await authClient.post("/auth/refresh");
+
+      const data = response.data.data;
+
+      if (!data?.accessToken || !data?.user) {
+        throw new Error("Invalid refresh response");
+      }
+
+      setAccessToken(data.accessToken);
+
+      onSessionRefreshed(data.user);
+
+      return data;
+    })
+      .catch((error) => {
+        clearAccessToken();
+
+        onSessionExpired();
+
+        throw error;
+      })
+      .finally(() => {
+        refreshPromise = null;
+      });
   }
-  return config
-})
+
+  return refreshPromise;
+};
+
+// REQUEST INTERCEPTOR
+
+api.interceptors.request.use(
+  (config) => {
+    const token = getAccessToken();
+
+    if (token) {
+      config.headers.Authorization = `Bearer ${token}`;
+    }
+
+    return config;
+  },
+
+  (error) => Promise.reject(error),
+);
+
+// RESPONSE INTERCEPTOR
 
 api.interceptors.response.use(
   (response) => response,
-  (error) => {
-    const config = error.config
-    const token = getToken()
-    const header = config?.headers?.get?.('Authorization')
-    // A failed sign-in or a stale request from a previous session must not clear a new session.
-    if (error.response?.status === 401 && token && header === `Bearer ${token}`) {
-      onUnauthorized()
-    }
-    return Promise.reject(error)
-  }
-)
 
-export default api
+  async (error) => {
+    const originalRequest = error.config;
+
+    const status = error.response?.status;
+    const code = error.response?.data?.code;
+
+    if (code === "SESSION_INVALID" || code === "ACCOUNT_UNAVAILABLE") {
+      clearAccessToken();
+      onSessionExpired();
+
+      return Promise.reject(error);
+    }
+
+    if (
+      status !== 401 ||
+      code !== "ACCESS_TOKEN_EXPIRED" ||
+      !originalRequest ||
+      originalRequest._retry
+    ) {
+      return Promise.reject(error);
+    }
+
+    originalRequest._retry = true;
+
+    try {
+      const currentToken = getAccessToken();
+
+      const previousAuthorization = originalRequest.headers?.Authorization;
+
+      // Another request may already have refreshed the token.
+      if (currentToken && previousAuthorization !== `Bearer ${currentToken}`) {
+        originalRequest.headers.Authorization = `Bearer ${currentToken}`;
+
+        return api(originalRequest);
+      }
+
+      const { accessToken } = await refreshSession();
+
+      originalRequest.headers.Authorization = `Bearer ${accessToken}`;
+
+      return api(originalRequest);
+    } catch (refreshError) {
+      return Promise.reject(refreshError);
+    }
+  },
+);
+
+export default api;

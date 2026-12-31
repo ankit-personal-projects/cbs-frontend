@@ -1,13 +1,23 @@
-import { createSlice } from "@reduxjs/toolkit";
-import { loginApi, getMeApi } from "../../services/authService";
-import { getToken, saveToken, clearSession } from "../../utils/session";
-import { getApiError } from "../../utils/errors";
+import { createSlice, createAsyncThunk } from "@reduxjs/toolkit";
+
+import {
+  loginApi,
+  logoutApi,
+  logoutAllApi,
+  changePasswordApi,
+} from "../../services/authService";
+
+import { refreshSession } from "../../services/api";
+
+import { setAccessToken, clearAccessToken } from "../../utils/tokenManager";
+
 import { ROLE_CONFIG, ROLE_VALUES } from "../../constants/roles";
 
-export function validateUser(user) {
-  if (!user || !user.id || !ROLE_VALUES.includes(user.role)) {
-    throw new Error("The API returned an invalid user or role.");
+export const validateUser = (user) => {
+  if (!user?.id || !ROLE_VALUES.includes(user.role)) {
+    throw new Error("Invalid user or role");
   }
+
   return {
     id: user.id,
     name: user.name,
@@ -15,108 +25,227 @@ export function validateUser(user) {
     role: user.role,
     status: user.status,
   };
-}
-
-export const createInitialAuthState = () => ({
-  token: getToken(),
-  user: null,
-  status: getToken() ? "checking" : "anonymous",
-  loading: false,
-  error: "",
-});
-
-const authSlice = createSlice({
-  name: "auth",
-  initialState: createInitialAuthState,
-  reducers: {
-    authStarted(state) {
-      state.loading = true;
-      state.error = "";
-    },
-    authSucceeded(state, action) {
-      state.token = action.payload.token;
-      state.user = action.payload.user;
-      state.status = "authenticated";
-      state.loading = false;
-      state.error = "";
-    },
-    authFailed(state, action) {
-      state.token = "";
-      state.user = null;
-      state.status = "anonymous";
-      state.loading = false;
-      state.error = action.payload;
-    },
-    signedOut(state) {
-      state.token = "";
-      state.user = null;
-      state.status = "anonymous";
-      state.loading = false;
-      state.error = "";
-    },
-    clearError(state) {
-      state.error = "";
-    },
-  },
-});
-
-export const { authStarted, authSucceeded, authFailed, signedOut, clearError } =
-  authSlice.actions;
-
-// Ordinary RTK thunks keep the credentials out of Redux action payloads.
-export const login = (credentials) => async (dispatch, getState) => {
-  if (getState().auth.loading) return false;
-  dispatch(authStarted());
-  try {
-    const response = await loginApi(credentials);
-    const data = response.data?.data;
-    if (typeof data?.token !== "string" || !data.token) {
-      throw new Error("The API response is missing data.token.");
-    }
-    const user = validateUser(data.user);
-    saveToken(data.token);
-    dispatch(authSucceeded({ token: data.token, user }));
-    return true;
-  } catch (error) {
-    clearSession();
-    dispatch(authFailed(getApiError(error, "Login failed")));
-    return false;
-  }
 };
 
-export const restoreSession = () => async (dispatch, getState) => {
-  const { token, status, loading } = getState().auth;
-  if (!token || status !== "checking" || loading) return;
-  dispatch(authStarted());
-  try {
-    const response = await getMeApi();
-    const user = validateUser(response.data?.data);
-    if (getState().auth.token === token) {
-      dispatch(authSucceeded({ token, user }));
-    }
-  } catch (error) {
-    if (getState().auth.token === token) {
-      clearSession();
-      dispatch(
-        authFailed(
-          getApiError(error, "Your session has ended. Please sign in again."),
-        ),
-      );
-    }
-  }
-};
-
-export const logout = () => (dispatch) => {
-  clearSession();
-  dispatch(signedOut());
-};
-
-export const selectAuth = (state) => state.auth;
-export const selectIsAuthenticated = (state) =>
-  state.auth.status === "authenticated";
 export const dashboardPath = (role) => {
   const config = ROLE_CONFIG[role];
 
   return config ? `/${config.prefix}/dashboard` : "/login";
 };
+
+const getErrorMessage = (error) => {
+  return (
+    error.response?.data?.message || error.message || "Something went wrong"
+  );
+};
+
+// LOGIN
+
+export const login = createAsyncThunk(
+  "auth/login",
+
+  async (credentials, { rejectWithValue }) => {
+    try {
+      const response = await loginApi(credentials);
+
+      const { accessToken, user } = response.data.data;
+
+      const validUser = validateUser(user);
+
+      if (!accessToken) {
+        throw new Error("Access token is missing");
+      }
+
+      setAccessToken(accessToken);
+
+      return validUser;
+    } catch (error) {
+      clearAccessToken();
+
+      return rejectWithValue(getErrorMessage(error));
+    }
+  },
+);
+
+// RESTORE SESSION
+
+export const restoreSession = createAsyncThunk(
+  "auth/restoreSession",
+
+  async (_, { rejectWithValue }) => {
+    try {
+      const data = await refreshSession();
+
+      return validateUser(data.user);
+    } catch (error) {
+      clearAccessToken();
+
+      return rejectWithValue(getErrorMessage(error));
+    }
+  },
+
+  {
+    condition: (_, { getState }) => {
+      return getState().auth.status === "idle";
+    },
+  },
+);
+
+// LOGOUT
+
+export const logout = createAsyncThunk(
+  "auth/logout",
+
+  async (_, { rejectWithValue }) => {
+    try {
+      await logoutApi();
+
+      clearAccessToken();
+    } catch (error) {
+      return rejectWithValue(getErrorMessage(error));
+    }
+  },
+);
+
+// LOGOUT ALL DEVICES
+
+export const logoutAll = createAsyncThunk(
+  "auth/logoutAll",
+
+  async (_, { rejectWithValue }) => {
+    try {
+      await logoutAllApi();
+
+      clearAccessToken();
+    } catch (error) {
+      return rejectWithValue(getErrorMessage(error));
+    }
+  },
+);
+
+// CHANGE PASSWORD
+
+export const changePassword = createAsyncThunk(
+  "auth/changePassword",
+
+  async (data, { rejectWithValue }) => {
+    try {
+      const response = await changePasswordApi(data);
+
+      clearAccessToken();
+
+      return response.data.message;
+    } catch (error) {
+      return rejectWithValue(getErrorMessage(error));
+    }
+  },
+);
+
+const initialState = {
+  user: null,
+
+  status: "idle",
+
+  loading: false,
+
+  error: null,
+};
+
+const resetSession = (state) => {
+  state.user = null;
+  state.status = "unauthenticated";
+  state.loading = false;
+  state.error = null;
+};
+
+const authSlice = createSlice({
+  name: "auth",
+
+  initialState,
+
+  reducers: {
+    sessionExpired: (state) => {
+      resetSession(state);
+    },
+
+    sessionRefreshed: (state, action) => {
+      state.user = action.payload;
+      state.status = "authenticated";
+      state.error = null;
+    },
+
+    clearAuthError: (state) => {
+      state.error = null;
+    },
+  },
+
+  extraReducers: (builder) => {
+    builder
+
+      // Login
+      .addCase(login.pending, (state) => {
+        state.loading = true;
+        state.error = null;
+      })
+
+      .addCase(login.fulfilled, (state, action) => {
+        state.loading = false;
+        state.user = action.payload;
+        state.status = "authenticated";
+      })
+
+      .addCase(login.rejected, (state, action) => {
+        resetSession(state);
+        state.error = action.payload;
+      })
+
+      // Restore session
+      .addCase(restoreSession.pending, (state) => {
+        state.status = "restoring";
+        state.error = null;
+      })
+
+      .addCase(restoreSession.fulfilled, (state, action) => {
+        state.user = action.payload;
+        state.status = "authenticated";
+      })
+
+      .addCase(restoreSession.rejected, (state) => {
+        resetSession(state);
+      })
+
+      // Logout
+      .addCase(logout.fulfilled, (state) => {
+        resetSession(state);
+      })
+
+      .addCase(logout.rejected, (state, action) => {
+        state.error = action.payload;
+      })
+
+      // Logout all devices
+      .addCase(logoutAll.fulfilled, (state) => {
+        resetSession(state);
+      })
+
+      .addCase(logoutAll.rejected, (state, action) => {
+        state.error = action.payload;
+      })
+
+      // Change password
+      .addCase(changePassword.fulfilled, (state) => {
+        resetSession(state);
+      })
+
+      .addCase(changePassword.rejected, (state, action) => {
+        state.error = action.payload;
+      });
+  },
+});
+
+export const { sessionExpired, sessionRefreshed, clearAuthError } =
+  authSlice.actions;
+
+export const selectAuth = (state) => state.auth;
+
 export default authSlice.reducer;

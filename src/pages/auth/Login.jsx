@@ -1,8 +1,10 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { useDispatch, useSelector } from "react-redux";
+import { useNavigate } from "react-router-dom";
 import { useFormik } from "formik";
 import * as Yup from "yup";
 import { motion } from "framer-motion";
+
 import {
   Alert,
   Box,
@@ -14,63 +16,132 @@ import {
   TextField,
   Typography,
 } from "@mui/material";
+
 import EmailOutlinedIcon from "@mui/icons-material/EmailOutlined";
 import ArrowForwardRoundedIcon from "@mui/icons-material/ArrowForwardRounded";
 import ShieldOutlinedIcon from "@mui/icons-material/ShieldOutlined";
+
 import Brand from "../../components/Brand";
 import PasswordField from "../../components/PasswordField";
-import { clearError, login, selectAuth } from "../../features/auth/authSlice";
+
+import {
+  clearAuthError,
+  login,
+  selectAuth,
+  dashboardPath,
+} from "../../features/auth/authSlice";
 
 export const loginSchema = Yup.object({
   email: Yup.string()
     .trim()
     .email("Enter a valid email address")
+    .max(150)
     .required("Email is required"),
-  password: Yup.string().required("Password is required"),
+
+  password: Yup.string()
+    .test(
+      "password-bytes",
+      "Password must be at most 72 bytes",
+      (value) => !value || new TextEncoder().encode(value).length <= 72,
+    )
+    .required("Password is required"),
 });
 
 export default function Login() {
   const dispatch = useDispatch();
+  const navigate = useNavigate();
+
   const { loading, error } = useSelector(selectAuth);
-  const submitCredentials = (values) =>
-    dispatch(
-      login({
-        email: values.email.trim().toLowerCase(),
-        password: values.password,
-      }),
-    );
+
+  const submittingRef = useRef(false);
+
+  const submitCredentials = async (values) => {
+    try {
+      dispatch(clearAuthError());
+
+      const user = await dispatch(
+        login({
+          email: values.email.trim().toLowerCase(),
+          password: values.password,
+        }),
+      ).unwrap();
+
+      navigate(dashboardPath(user.role), {
+        replace: true,
+      });
+    } catch {
+      // Login errors are handled by the Redux auth slice.
+    }
+  };
+
   const formik = useFormik({
-    initialValues: { email: "", password: "" },
+    initialValues: {
+      email: "",
+      password: "",
+    },
+
     validationSchema: loginSchema,
+
     onSubmit: submitCredentials,
   });
 
-  useEffect(() => () => dispatch(clearError()), [dispatch]);
+  useEffect(() => {
+    return () => {
+      dispatch(clearAuthError());
+    };
+  }, [dispatch]);
+
+  const isSubmitting = loading || formik.isSubmitting;
 
   const fieldProps = (name) => ({
     ...formik.getFieldProps(name),
+
     id: name,
+
     error: Boolean(formik.touched[name] && formik.errors[name]),
+
     helperText:
       formik.touched[name] && formik.errors[name] ? formik.errors[name] : " ",
-    disabled: loading,
+
+    disabled: isSubmitting,
   });
 
-  // Read native input values as well, so password-manager autofill is supported even
-  // if the browser filled the fields without firing React's change event.
+  // Support browser and password-manager autofill.
   const handleSubmit = async (event) => {
     event.preventDefault();
-    if (loading) return;
+
+    if (loading || submittingRef.current) return;
+
+    submittingRef.current = true;
+
     const data = new FormData(event.currentTarget);
+
     const values = {
       email: String(data.get("email") ?? ""),
       password: String(data.get("password") ?? ""),
     };
-    await formik.setValues(values, false);
-    await formik.setTouched({ email: true, password: true }, false);
-    const errors = await formik.validateForm(values);
-    if (!Object.keys(errors).length) {
-      await submitCredentials(values);
+
+    formik.setSubmitting(true);
+
+    try {
+      await formik.setValues(values, false);
+
+      await formik.setTouched(
+        {
+          email: true,
+          password: true,
+        },
+        false,
+      );
+
+      const errors = await formik.validateForm(values);
+
+      if (!Object.keys(errors).length) {
+        await submitCredentials(values);
+      }
+    } finally {
+      formik.setSubmitting(false);
+      submittingRef.current = false;
     }
   };
 
@@ -85,6 +156,7 @@ export default function Login() {
         },
       }}
     >
+      {/* Left section */}
       <Box
         sx={{
           display: { xs: "none", md: "flex" },
@@ -100,6 +172,7 @@ export default function Login() {
         }}
       >
         <Brand light />
+
         <Box
           component={motion.div}
           initial={{ opacity: 0, y: 15 }}
@@ -118,6 +191,7 @@ export default function Login() {
           >
             Core Banking System
           </Typography>
+
           <Typography
             sx={{
               mt: 2.5,
@@ -126,19 +200,36 @@ export default function Login() {
               lineHeight: 1.7,
             }}
           >
-            Sign in with your administrator or customer account.
+            Sign in with your Super Admin, Admin, Advisor or User account.
           </Typography>
+
           <Stack gap={2.5} mt={5}>
             <Stack direction="row" spacing={1.5} alignItems="center">
               <ShieldOutlinedIcon sx={{ color: "#73d0c4" }} />
+
               <Typography>Role-based access</Typography>
+            </Stack>
+
+            <Stack direction="row" spacing={1.5} alignItems="center">
+              <ShieldOutlinedIcon sx={{ color: "#73d0c4" }} />
+
+              <Typography>Secure session management</Typography>
+            </Stack>
+
+            <Stack direction="row" spacing={1.5} alignItems="center">
+              <ShieldOutlinedIcon sx={{ color: "#73d0c4" }} />
+
+              <Typography>Automatic token refresh</Typography>
             </Stack>
           </Stack>
         </Box>
+
         <Typography variant="body2" color="#b5cbd8">
           Practice environment · No real money
         </Typography>
       </Box>
+
+      {/* Login section */}
       <Box
         sx={{
           display: "grid",
@@ -161,32 +252,45 @@ export default function Login() {
             boxShadow: "0 16px 40px #10243a0b",
           }}
         >
-          <Box sx={{ mb: 4, display: { xs: "block", md: "none" } }}>
+          <Box
+            sx={{
+              mb: 4,
+              display: { xs: "block", md: "none" },
+            }}
+          >
             <Brand />
           </Box>
+
           <Typography component="h1" variant="h4" mb={1}>
             Welcome back
           </Typography>
+
           <Typography color="text.secondary" mb={3.5}>
             Sign in to your banking account.
           </Typography>
+
           {error && (
             <Alert
               severity="error"
               sx={{ mb: 2 }}
-              onClose={() => dispatch(clearError())}
+              onClose={() => dispatch(clearAuthError())}
             >
               {error}
             </Alert>
           )}
+
           <Box component="form" noValidate onSubmit={handleSubmit}>
             <TextField
               {...fieldProps("email")}
               label="Email address"
               type="email"
               autoComplete="username"
+              fullWidth
               slotProps={{
-                inputLabel: { shrink: true },
+                inputLabel: {
+                  shrink: true,
+                },
+
                 input: {
                   startAdornment: (
                     <InputAdornment position="start">
@@ -196,25 +300,31 @@ export default function Login() {
                 },
               }}
             />
-            <PasswordField {...fieldProps("password")} />
+
+            <PasswordField
+              {...fieldProps("password")}
+              autoComplete="current-password"
+            />
+
             <Button
               type="submit"
               variant="contained"
               size="large"
               fullWidth
-              disabled={loading}
+              disabled={isSubmitting}
               sx={{ mt: 1, py: 1.4 }}
               endIcon={
-                loading ? (
+                isSubmitting ? (
                   <CircularProgress size={19} color="inherit" />
                 ) : (
                   <ArrowForwardRoundedIcon />
                 )
               }
             >
-              {loading ? "Signing in…" : "Sign in"}
+              {isSubmitting ? "Signing in…" : "Sign in"}
             </Button>
           </Box>
+
           <Typography
             variant="caption"
             color="text.secondary"

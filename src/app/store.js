@@ -1,12 +1,27 @@
-import { configureStore } from '@reduxjs/toolkit'
-import authReducer, { logout } from '../features/auth/authSlice'
-import { setUnauthorizedHandler } from '../services/api'
+import { configureStore } from "@reduxjs/toolkit";
 
-export const createAppStore = () => configureStore({
-  reducer: { auth: authReducer },
-  // Avoid retaining authentication tokens in Redux DevTools history.
-  devTools: false
-})
+import authReducer, {
+  sessionExpired,
+  sessionRefreshed,
+  validateUser,
+} from "../features/auth/authSlice";
 
-export const store = createAppStore()
-setUnauthorizedHandler(() => store.dispatch(logout()))
+import { configureAuthCallbacks } from "../services/api";
+
+export const store = configureStore({
+  reducer: {
+    auth: authReducer,
+  },
+});
+
+configureAuthCallbacks({
+  onExpired: () => {
+    store.dispatch(sessionExpired());
+  },
+
+  onRefreshed: (user) => {
+    store.dispatch(sessionRefreshed(validateUser(user)));
+  },
+});
+
+export default store;
